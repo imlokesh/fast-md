@@ -1,0 +1,5 @@
+* text=auto eol=lf
+assets/dist/** -diff linguist-generated
+*.ico binary
+*.png binary
+*.woff2 binary
