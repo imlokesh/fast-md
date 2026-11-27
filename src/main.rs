@@ -11,7 +11,7 @@ use std::{
 use include_dir::{Dir, include_dir};
 use percent_encoding::{AsciiSet, NON_ALPHANUMERIC, percent_decode_str, utf8_percent_encode};
 use rfd::{FileDialog, MessageButtons, MessageDialog, MessageDialogResult, MessageLevel};
-use serde::Deserialize;
+use serde::{Deserialize, Serialize};
 use tao::{
     dpi::LogicalSize,
     event::{Event, WindowEvent},
@@ -543,6 +543,48 @@ fn data_dir() -> Option<PathBuf> {
     std::env::var_os("LOCALAPPDATA").map(|d| PathBuf::from(d).join("fast-md"))
 }
 
+/// Window size (logical px, so it survives DPI changes) and maximized state, kept between runs.
+#[derive(Serialize, Deserialize, Clone, Copy)]
+struct WinState {
+    width: f64,
+    height: f64,
+    maximized: bool,
+}
+
+impl Default for WinState {
+    fn default() -> Self {
+        Self { width: 1000.0, height: 800.0, maximized: false }
+    }
+}
+
+impl WinState {
+    fn file() -> Option<PathBuf> {
+        data_dir().map(|d| d.join("window.json"))
+    }
+
+    fn load() -> Self {
+        let s: Self = Self::file()
+            .and_then(|f| std::fs::read(f).ok())
+            .and_then(|b| serde_json::from_slice(&b).ok())
+            .unwrap_or_default();
+        // Ignore nonsense (hand-edited or corrupt file); clamp merely odd sizes.
+        if !(s.width.is_finite() && s.height.is_finite()) {
+            return Self { maximized: s.maximized, ..Self::default() };
+        }
+        Self { width: s.width.clamp(200.0, 20000.0), height: s.height.clamp(200.0, 20000.0), ..s }
+    }
+
+    fn save(&self) {
+        let Some(f) = Self::file() else { return };
+        if let Some(dir) = f.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        if let Ok(json) = serde_json::to_vec(self) {
+            let _ = std::fs::write(f, json);
+        }
+    }
+}
+
 fn main() {
     let mut doc = Doc::default();
     if let Some(arg) = std::env::args_os().nth(1) {
@@ -560,11 +602,19 @@ fn main() {
     let dark = system_dark();
     let bg = if dark { (13, 17, 23, 255) } else { (255, 255, 255, 255) };
 
+    let mut win_state = WinState::load();
+    // A size saved on a bigger monitor shouldn't open partly off-screen.
+    if let Some(m) = event_loop.primary_monitor() {
+        let max: LogicalSize<f64> = m.size().to_logical(m.scale_factor());
+        win_state.width = win_state.width.min(max.width);
+        win_state.height = win_state.height.min(max.height);
+    }
     let window = {
         use tao::platform::windows::{IconExtWindows, WindowBuilderExtWindows};
         WindowBuilder::new()
             .with_title("fast-md")
-            .with_inner_size(LogicalSize::new(1000.0, 800.0))
+            .with_inner_size(LogicalSize::new(win_state.width, win_state.height))
+            .with_maximized(win_state.maximized)
             .with_window_icon(tao::window::Icon::from_resource(1, None).ok())
             .with_background_color(bg)
             .with_theme(None)
@@ -623,7 +673,21 @@ fn main() {
         match event {
             Event::WindowEvent { event: WindowEvent::CloseRequested, .. } => {
                 if app.confirm_discard() {
+                    win_state.save();
                     *control_flow = ControlFlow::Exit;
+                }
+            }
+            // Track maximized state and the restored size. Minimized sizes are skipped so closing
+            // from the taskbar keeps the state from before minimizing. tao updates its maximized
+            // flag before delivering Resized, so the check is reliable.
+            Event::WindowEvent { event: WindowEvent::Resized(size), .. }
+                if size.width > 0 && !app.window.is_minimized() =>
+            {
+                win_state.maximized = app.window.is_maximized();
+                if !win_state.maximized {
+                    let s: LogicalSize<f64> = size.to_logical(app.window.scale_factor());
+                    win_state.width = s.width;
+                    win_state.height = s.height;
                 }
             }
             Event::UserEvent(UserEvent::Ipc(raw)) => app.on_ipc(&raw),

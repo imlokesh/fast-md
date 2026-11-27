@@ -60,7 +60,7 @@ cd web; npm install; npm run build; cd ..
 
 # Installer (ISCC.exe is in your Inno Setup 6 install folder):
 ISCC.exe installer\fast-md.iss
-# -> installer\Output\fast-md-setup-0.1.0.exe
+# -> installer\Output\fast-md-setup-0.2.0.exe
 ```
 
 ## How it works
